@@ -2,10 +2,14 @@ import asyncio
 import json
 import struct
 import os
+import sys
 import socket
 from aiohttp import web
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from pynput.mouse import Controller, Button
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 mouse = Controller()
 
