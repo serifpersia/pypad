@@ -29,6 +29,9 @@ active_pointers = set()
 scroll_accum_x = 0.0
 scroll_accum_y = 0.0
 
+mouse_accum_x = 0.0
+mouse_accum_y = 0.0
+
 def load_config():
     global CONFIG
     try:
@@ -116,38 +119,50 @@ async def offer(request):
 
         @channel.on("message")
         def on_message(message):
-            global scroll_accum_x, scroll_accum_y
+            global scroll_accum_x, scroll_accum_y, mouse_accum_x, mouse_accum_y
             if isinstance(message, bytes) and len(message) == 13:
                 event_type, pointer_id, x, y, raw_dx, raw_dy = struct.unpack("<BIhhhh", message)
 
                 dx = raw_dx / 100.0
                 dy = raw_dy / 100.0
 
-                if event_type == 1: # DOWN
+                if event_type == 1:
                     active_pointers.add(pointer_id)
 
-                elif event_type == 3: # UP / CANCEL
+                elif event_type == 3:
                     active_pointers.discard(pointer_id)
 
-                elif event_type == 2: # MOVE
+                elif event_type == 2:
                     active_pointers.add(pointer_id)
                     if len(active_pointers) == 1 and pointer_id == min(active_pointers):
-                        mouse.move(dx * CONFIG["sensitivity"], dy * CONFIG["sensitivity"])
+                        actual_dx = dx * CONFIG["sensitivity"]
+                        actual_dy = dy * CONFIG["sensitivity"]
 
-                elif event_type == 4: # TAP / LEFT CLICK
+                        mouse_accum_x += actual_dx
+                        mouse_accum_y += actual_dy
+
+                        move_x = int(mouse_accum_x)
+                        move_y = int(mouse_accum_y)
+
+                        if move_x != 0 or move_y != 0:
+                            mouse.move(move_x, move_y)
+                            mouse_accum_x -= move_x
+                            mouse_accum_y -= move_y
+
+                elif event_type == 4:
                     mouse.click(Button.left, 1)
 
-                elif event_type == 5: # TWO-FINGER TAP / RIGHT CLICK
+                elif event_type == 5:
                     mouse.click(Button.right, 1)
 
-                elif event_type == 6: # DOUBLE-TAP HOLD / DRAG START
+                elif event_type == 6:
                     mouse.move(-8, 0)
                     mouse.press(Button.left)
 
-                elif event_type == 7: # LEFT MOUSE RELEASE
+                elif event_type == 7:
                     mouse.release(Button.left)
 
-                elif event_type == 8: # SCROLL
+                elif event_type == 8:
                     direction_multiplier = -1.0 if CONFIG["scroll_inverted"] else 1.0
 
                     scroll_accum_x += (-dx) * CONFIG["scroll_sensitivity"] * direction_multiplier
@@ -161,7 +176,7 @@ async def offer(request):
                         scroll_accum_x -= ticks_x
                         scroll_accum_y -= ticks_y
 
-                elif event_type == 9: # THREE-FINGER HOLD START
+                elif event_type == 9:
                     mouse.press(Button.left)
             else:
                 print(f"[WARN] Invalid payload size: {len(message) if isinstance(message, bytes) else message}")

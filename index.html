@@ -196,16 +196,10 @@
             height: 100vh;
             background-color: rgba(0, 0, 0, 0.75);
             display: flex;
-            justify-content: center;
-            align-items: flex-end;
+            flex-direction: column;
+            align-items: center;
             z-index: 100;
             transition: opacity 0.2s ease-out, visibility 0.2s;
-        }
-
-        @media (min-width: 600px) {
-            .popup-overlay {
-                align-items: center;
-            }
         }
 
         .popup-container {
@@ -217,8 +211,7 @@
             border: 1px solid #2c2c2c;
             border-bottom: none;
             box-shadow: 0 -8px 32px rgba(0,0,0,0.5);
-            transform: translateY(0);
-            transition: transform 0.25s cubic-bezier(0.1, 0.9, 0.2, 1);
+            margin-top: auto;
             max-height: 85vh;
             max-height: 85dvh;
             overflow-y: auto;
@@ -424,15 +417,9 @@
 
         <div class="bottom-bar">
             <button id="nav-network" class="bar-btn">
-                <span class="icon">📶</span>
                 <span>Network</span>
             </button>
-            <button class="bar-btn disabled">
-                <span class="icon">⌨️</span>
-                <span>Keyboard</span>
-            </button>
             <button id="nav-config" class="bar-btn">
-                <span class="icon">⚙️</span>
                 <span>Settings</span>
             </button>
         </div>
@@ -549,6 +536,10 @@
         let potentialDrag = false;
         let dragTimeout = null;
 
+        let pendingWireDX = 0;
+        let pendingWireDY = 0;
+        let rafPending = false;
+
         if (window.location.hostname && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
             welcomeIp.value = window.location.hostname;
             popupIp.value = window.location.hostname;
@@ -557,11 +548,18 @@
         welcomeIp.addEventListener('input', () => { popupIp.value = welcomeIp.value; });
         popupIp.addEventListener('input', () => { welcomeIp.value = popupIp.value; });
 
-        welcomeConnectBtn.addEventListener('click', () => { connect(welcomeIp.value.trim()); });
-        popupToggleBtn.addEventListener('click', () => {
+        welcomeConnectBtn.addEventListener('click', async () => { 
+            enterFullscreen();
+            await requestWakeLock();
+            connect(welcomeIp.value.trim()); 
+        });
+
+        popupToggleBtn.addEventListener('click', async () => {
             if (pc) {
                 cleanup();
             } else {
+                enterFullscreen();
+                await requestWakeLock();
                 connect(popupIp.value.trim());
             }
         });
@@ -594,9 +592,7 @@
                 } else if (docElm.webkitRequestFullscreen) {
                     docElm.webkitRequestFullscreen();
                 }
-            } catch (err) {
-                // Unsupported
-            }
+            } catch (err) {}
         }
 
         function exitFullscreen() {
@@ -606,9 +602,7 @@
                 } else if (document.webkitExitFullscreen) {
                     document.webkitExitFullscreen();
                 }
-            } catch (err) {
-                // Unsupported
-            }
+            } catch (err) {}
         }
 
         const updateFullscreenUIState = () => {
@@ -631,9 +625,7 @@
                 if ('wakeLock' in navigator) {
                     wakeLock = await navigator.wakeLock.request('screen');
                 }
-            } catch (err) {
-                // Unsupported
-            }
+            } catch (err) {}
         }
 
         function releaseWakeLock() {
@@ -642,9 +634,7 @@
                     wakeLock.release();
                     wakeLock = null;
                 }
-            } catch (err) {
-                // Unsupported
-            }
+            } catch (err) {}
         }
 
         document.addEventListener('visibilitychange', async () => {
@@ -672,9 +662,6 @@
                     welcomeScreen.classList.add('hidden');
                     touchpadScreen.classList.remove('hidden');
                     togglePopup('popup-network', false);
-
-                    enterFullscreen();
-                    await requestWakeLock();
                 };
 
                 dataChannel.onclose = () => {
@@ -685,11 +672,23 @@
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
 
+                const rawSdp = pc.localDescription.sdp;
+                const filteredSdp = rawSdp.split('\r\n').filter(line => {
+                    if (line.startsWith('a=candidate:')) {
+                        if (line.includes('.local')) return false;
+                        if (line.includes(':')) {
+                            const parts = line.split(' ');
+                            if (parts.length > 4 && parts[4].includes(':')) return false;
+                        }
+                    }
+                    return true;
+                }).join('\r\n');
+
                 const response = await fetch(`http://${targetIp}:5050/offer`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        sdp: pc.localDescription.sdp,
+                        sdp: filteredSdp,
                         type: pc.localDescription.type
                     })
                 });
@@ -854,10 +853,18 @@
                         const sendY = (scrollLock === 'vertical') ? wireDY : 0;
                         sendBinaryPacket(8, e.pointerId, Math.round(currentX), Math.round(currentY), sendX, sendY);
                     }
-                } else if (activeCount === 1 && maxFingersThisCycle < 2) {
-                    sendBinaryPacket(2, e.pointerId, Math.round(currentX), Math.round(currentY), wireDX, wireDY);
-                } else if (isDragging) {
-                    sendBinaryPacket(2, e.pointerId, Math.round(currentX), Math.round(currentY), wireDX, wireDY);
+                } else if ((activeCount === 1 && maxFingersThisCycle < 2) || isDragging) {
+                    pendingWireDX += wireDX;
+                    pendingWireDY += wireDY;
+                    if (!rafPending) {
+                        requestAnimationFrame(() => {
+                            sendBinaryPacket(2, e.pointerId, Math.round(currentX), Math.round(currentY), pendingWireDX, pendingWireDY);
+                            pendingWireDX = 0;
+                            pendingWireDY = 0;
+                            rafPending = false;
+                        });
+                        rafPending = true;
+                    }
                 }
             }
         });
@@ -921,6 +928,10 @@
             threeFingerHoldActive = false;
             lastTapTime = 0;
 
+            pendingWireDX = 0;
+            pendingWireDY = 0;
+            rafPending = false;
+
             exitFullscreen();
             releaseWakeLock();
 
@@ -949,9 +960,7 @@
 
                 lblSens.innerText = config.sensitivity.toFixed(1);
                 lblScroll.innerText = config.scroll_sensitivity.toFixed(2);
-            } catch (err) {
-                console.error("Could not fetch configuration profile:", err);
-            }
+            } catch (err) {}
         }
 
         async function saveConfig() {
@@ -968,9 +977,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ sensitivity, scroll_sensitivity, scroll_inverted })
                 });
-            } catch (err) {
-                console.error("Could not save runtime config:", err);
-            }
+            } catch (err) {}
         }
 
         sliderSens.addEventListener('input', () => { lblSens.innerText = parseFloat(sliderSens.value).toFixed(1); });
